@@ -10,7 +10,7 @@ It talks to the bike over **Web Bluetooth** — no app, no cable, nothing to ins
 
 The bike accepts a firmware image as a [PACK](src/flasher/pack.ts) archive uploaded
 over its documented BLE firmware service. The upload is sent **unencrypted**, in
-15-byte blocks, which is the bike's normal update path — not an exploit. Sign-in,
+15-byte blocks, which is the bike's normal update path. Sign-in,
 challenge/response and status reads use AES-128-ECB with the bike's key.
 
 To flash you need the bike's **encryption key** and **key slot**. Two ways to get them:
