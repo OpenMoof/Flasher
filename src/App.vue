@@ -41,7 +41,6 @@ import {
 } from './flasher'
 import BlewarePopup from './components/BlewarePopup.vue'
 import BikeIcon from './components/BikeIcon.vue'
-import KnownIssue from './components/KnownIssue.vue'
 import SelectMenu from './components/SelectMenu.vue'
 import { t, lang, setLang, LANGUAGES } from './i18n'
 
@@ -651,7 +650,6 @@ onUnmounted(() => {
           </button>
           <p v-if="patchFailed" class="error">{{ t('warn.failed') }}</p>
           <button class="link" :disabled="patchBusy" @click="warningDismissed = true">{{ t('warn.skip') }}</button>
-          <KnownIssue />
         </template>
         <template v-else>
           <img :src="batteryReminderUrl" class="illus" alt="" />

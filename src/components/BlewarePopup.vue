@@ -8,7 +8,6 @@ import {
   PhLightning,
   PhWarning,
 } from '@phosphor-icons/vue'
-import KnownIssue from './KnownIssue.vue'
 import { latestBleware, downloadBleware, type FirmwareRelease } from '../flasher'
 import { t, lang } from '../i18n'
 
@@ -134,7 +133,6 @@ void load()
         <PhCheckCircle :size="16" :weight="WEIGHT" /> {{ t('update.added') }}
       </p>
 
-      <KnownIssue />
     </template>
   </div>
 </template>
