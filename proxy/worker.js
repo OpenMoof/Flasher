@@ -31,7 +31,7 @@ async function firmware(request, pathname) {
   const path = FIRMWARE_PATH.exec(pathname)?.[1]
   if (!path) return withCors(request, new Response(null, { status: 404 }))
   if (request.method !== 'GET') return withCors(request, new Response(null, { status: 405 }))
-  return withCors(request, await fetch(FIRMWARE_UPSTREAM + path))
+  return withCors(request, await fetch(FIRMWARE_UPSTREAM + path, { headers: { 'User-Agent': 'openmoof flasher' } }))
 }
 
 export default {
