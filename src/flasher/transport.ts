@@ -39,10 +39,27 @@ export class S3S4Transport {
     await this.link.write(address(this.series, CHAR.keyIndex), request);
   }
 
+  private async readDecrypted(charId: number): Promise<Uint8Array> {
+    const raw = await this.link.read(address(this.series, charId))
+    return raw.length > 0 && raw.length % 16 === 0 ? this.cipher.decrypt(raw) : raw
+  }
+
   async isCharging(): Promise<boolean> {
-    const raw = await this.link.read(address(this.series, CHAR.motorBatteryState))
-    const data = raw.length > 0 && raw.length % 16 === 0 ? this.cipher.decrypt(raw) : raw
+    const data = await this.readDecrypted(CHAR.motorBatteryState)
     return data.length > 0 && data[0] === 1
+  }
+
+  // Motor battery state of charge, 0-100, or null if the bike reports nothing readable.
+  async batteryLevel(): Promise<number | null> {
+    const data = await this.readDecrypted(CHAR.motorBatteryLevel)
+    return data.length > 0 ? data[0]! : null
+  }
+
+  // Bleware version: ASCII up to the first zero byte, empty if the bike reports none
+  async bleVersion(): Promise<string> {
+    const data = await this.readDecrypted(CHAR.bleChipFirmwareVersion)
+    const end = data.indexOf(0)
+    return String.fromCharCode(...(end < 0 ? data : data.subarray(0, end)))
   }
 
   private async writeEncrypted(charId: number, payload: Uint8Array): Promise<void> {

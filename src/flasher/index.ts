@@ -3,4 +3,11 @@ export { advertisedName } from './gatt'
 export { openBike, BikeSession } from './bike-session'
 export { signIn, listBikes, type AccountBike } from './cloud'
 export { guessPart, FIRMWARE_PARTS, type FirmwarePart } from './firmware-part'
+export {
+  latestBleware,
+  downloadBleware,
+  isOlder,
+  PATCHED_BLEWARE,
+  type FirmwareRelease,
+} from './releases'
 export type { BikeSeries } from './series'

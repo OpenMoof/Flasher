@@ -15,7 +15,9 @@ function hex4(id: number): string {
 export const CHAR = {
   challenge: 0x5501,
   keyIndex: 0x5502,
+  motorBatteryLevel: 0x5541,
   motorBatteryState: 0x5542,
+  bleChipFirmwareVersion: 0x554b,
   firmwareMetadata: 0x5511,
   firmwareBlock: 0x5512,
 } as const;

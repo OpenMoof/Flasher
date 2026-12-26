@@ -53,4 +53,5 @@ VanMoof **sign-in** (when you use account login), which goes to VanMoof via the 
 
 GNU Affero General Public License v3.0 or later — see [`LICENSE`](LICENSE).
 
-The bundled Outfit font is under the SIL Open Font License ([`src/assets/fonts/OFL.txt`](src/assets/fonts/OFL.txt)).
+The bundled Outfit and Doto fonts are under the SIL Open Font License
+([Outfit](src/assets/fonts/OFL.txt), [Doto](src/assets/fonts/OFL-Doto.txt)).

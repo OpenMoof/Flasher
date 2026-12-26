@@ -1,10 +1,14 @@
-// CORS proxy for the VanMoof API, so the static GitHub Pages build can sign in.
-// It forwards GET/POST to https://api.vanmoof-api.com/v8/<path> and adds CORS headers.
+// CORS proxy for the static GitHub Pages build. It adds CORS headers to:
+//   /openmoof/firmware/<type>/latest|download -> https://api.openmoof.com/firmware/... (GET only)
+//   /<path>                                   -> https://api.vanmoof-api.com/v8/<path> (sign-in)
 // It only relays requests — it stores and logs nothing. Deploy: cd proxy && npx wrangler deploy
 // Then set the repo variable VANMOOF_API_BASE to the Worker URL (with a trailing slash).
 const UPSTREAM = 'https://api.vanmoof-api.com/v8/'
+const FIRMWARE_UPSTREAM = 'https://api.openmoof.com/'
 
-// ponytail: open CORS ('*'). Lock to your Pages origin here if you want to stop other sites reusing it.
+// Only the public firmware reads, never the rest of the back office.
+const FIRMWARE_PATH = /^\/openmoof\/(firmware\/[\w-]+\/(?:latest|download))$/
+
 const ALLOW_ORIGIN = '*'
 
 function corsHeaders(request) {
@@ -17,18 +21,30 @@ function corsHeaders(request) {
   }
 }
 
+function withCors(request, upstream) {
+  const headers = new Headers(upstream.headers)
+  for (const [k, v] of Object.entries(corsHeaders(request))) headers.set(k, v)
+  return new Response(upstream.body, { status: upstream.status, headers })
+}
+
+async function firmware(request, pathname) {
+  const path = FIRMWARE_PATH.exec(pathname)?.[1]
+  if (!path) return withCors(request, new Response(null, { status: 404 }))
+  if (request.method !== 'GET') return withCors(request, new Response(null, { status: 405 }))
+  return withCors(request, await fetch(FIRMWARE_UPSTREAM + path))
+}
+
 export default {
   async fetch(request) {
     if (request.method === 'OPTIONS') return new Response(null, { headers: corsHeaders(request) })
     const url = new URL(request.url)
+    if (url.pathname.startsWith('/openmoof/')) return firmware(request, url.pathname)
     const target = UPSTREAM + url.pathname.replace(/^\//, '') + url.search
     const upstream = await fetch(target, {
       method: request.method,
       headers: request.headers,
       body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
     })
-    const headers = new Headers(upstream.headers)
-    for (const [k, v] of Object.entries(corsHeaders(request))) headers.set(k, v)
-    return new Response(upstream.body, { status: upstream.status, headers })
+    return withCors(request, upstream)
   },
 }

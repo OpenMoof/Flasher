@@ -20,6 +20,14 @@ export class BikeSession {
     return this.transport.isCharging()
   }
 
+  batteryLevel(): Promise<number | null> {
+    return this.transport.batteryLevel()
+  }
+
+  bleVersion(): Promise<string> {
+    return this.transport.bleVersion()
+  }
+
   async flash(members: PackMember[], onProgress?: FlashProgress): Promise<void> {
     if (members.length === 0) throw new Error('add a firmware file first')
     const pack = buildPack(members)

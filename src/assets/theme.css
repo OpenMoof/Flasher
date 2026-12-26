@@ -5,7 +5,16 @@
   font-display: swap;
 }
 
+/* Dot-matrix display font. Use with: font-family: var(--font-dots) */
+@font-face {
+  font-family: 'Doto';
+  src: url('./fonts/Doto-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
+  --font-dots: 'Doto', ui-monospace, monospace;
   --bg: #131416;
   --card: #1b1c1f;
   --card-2: #212226;

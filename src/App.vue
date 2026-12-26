@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, reactive, shallowRef, ref, onUnmounted } from 'vue'
+import { computed, reactive, shallowRef, ref, onMounted, onUnmounted } from 'vue'
 import logoUrl from './assets/om_logo.svg'
 import firmwareUrl from './assets/firmware_icon.svg'
 import bikeReminderUrl from './assets/bike_has_connetion_reminder_ilustration.svg'
 import batteryReminderUrl from './assets/battery_reminder_ilustration.svg'
+import securityWarningUrl from './assets/bike_security_warning.svg'
 import {
   PhGlobe,
   PhGithubLogo,
+  PhArrowsClockwise,
   PhDiscordLogo,
   PhSignIn,
   PhSignOut,
@@ -16,9 +18,9 @@ import {
   PhShieldCheck,
   PhCaretLeft,
   PhCaretRight,
-  PhBicycle,
   PhBatteryCharging,
   PhBatteryWarning,
+  PhBatteryMedium,
   PhCheckCircle,
 } from '@phosphor-icons/vue'
 import {
@@ -28,12 +30,20 @@ import {
   signIn,
   listBikes,
   guessPart,
+  latestBleware,
+  downloadBleware,
+  isOlder,
+  PATCHED_BLEWARE,
   FIRMWARE_PARTS,
   type AccountBike,
   type FirmwarePart,
   type BikeSeries,
 } from './flasher'
-import { t, lang, setLang, LANGUAGES, type Lang } from './i18n'
+import BlewarePopup from './components/BlewarePopup.vue'
+import BikeIcon from './components/BikeIcon.vue'
+import KnownIssue from './components/KnownIssue.vue'
+import SelectMenu from './components/SelectMenu.vue'
+import { t, lang, setLang, LANGUAGES } from './i18n'
 
 type Stage = 'setup' | 'flashing' | 'done' | 'error'
 type Mode = 'account' | 'manual'
@@ -44,13 +54,24 @@ interface DroppedFile {
   name: string
   data: Uint8Array
   partKey: string
+  only?: BikeSeries // the image runs on this series alone
 }
 
 function partOf(key: string): FirmwarePart {
   return FIRMWARE_PARTS.find((p) => p.key === key) ?? FIRMWARE_PARTS[0]!
 }
 
+const languageOptions = LANGUAGES.map((l) => ({
+  value: l.code,
+  label: l.label,
+  short: l.code.toUpperCase(),
+}))
+const partOptions = computed(() =>
+  FIRMWARE_PARTS.map((p) => ({ value: p.key, label: t('part.' + p.key) })),
+)
+
 const WEIGHT = 'duotone' as const
+const appVersion = __APP_VERSION__
 const hasBluetooth = typeof navigator !== 'undefined' && !!navigator.bluetooth
 // iOS/iPadOS has no Web Bluetooth in any browser except Bluefy (iPadOS reports as MacIntel).
 const isIos =
@@ -59,6 +80,18 @@ const isIos =
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 
 const step = ref<Step>('auth')
+
+// MOCK: a pretend bike, on the dev server only (see flasher/mock-bike.ts)
+const mockLabel = import.meta.env.DEV ? 'Mock bike (dev only)' : ''
+const mock = ref(false)
+function useMockBike() {
+  if (!import.meta.env.DEV) return
+  mock.value = true
+  mode.value = 'manual'
+  series.value = 's3'
+  keyHex.value = '0'.repeat(32)
+  step.value = 'connect'
+}
 
 // credentials
 const mode = ref<Mode>('account')
@@ -88,6 +121,8 @@ const bikeLabel = computed(() => {
   if (isAccount.value) return selectedBike.value?.name ?? 'bike'
   return series.value === 's3' ? 'S3 / X3' : 'S4 / X4'
 })
+// Connect-step title: the connected device's name if we have it, else the bike label.
+const connectTitle = computed(() => deviceName.value || bikeLabel.value || t('step.connect'))
 // The name the bike advertises in the Bluetooth picker: ES3-/ES4- then the MAC.
 const deviceHint = computed(() => {
   const b = selectedBike.value
@@ -99,12 +134,31 @@ const deviceHint = computed(() => {
 const link = shallowRef<Awaited<ReturnType<typeof requestBike>> | null>(null)
 const session = shallowRef<Awaited<ReturnType<typeof openBike>> | null>(null)
 const deviceName = ref('')
+const bleVersion = ref('')
+const warningDismissed = ref(false)
+const patchBusy = ref(false)
+const patchFailed = ref(false)
+// S3/X3 only: the patched Bleware does not run on an S4/X4.
+const vulnerable = computed(
+  () => creds.value?.series === 's3' && isOlder(bleVersion.value, PATCHED_BLEWARE),
+)
 const connecting = ref(false)
 const connectError = ref('')
 
-// charger gate
+// battery / charger heads-up (never blocks the flash)
 const charging = ref(false)
 const chargerChecked = ref(false)
+const batteryLevel = ref<number | null>(null)
+const lowBattery = computed(() => batteryLevel.value !== null && batteryLevel.value < 30)
+// The heads-up line: a style class plus the translated message.
+const batteryHint = computed<{ cls: string; text: string }>(() => {
+  if (!chargerChecked.value) return { cls: '', text: t('battery.checking') }
+  const pct = batteryLevel.value
+  if (charging.value)
+    return { cls: 'ok', text: pct !== null ? t('battery.charging', { percent: pct }) : t('battery.chargingUnknown') }
+  if (lowBattery.value) return { cls: 'danger', text: t('battery.low', { percent: pct ?? 0 }) }
+  return { cls: '', text: pct !== null ? t('battery.ok', { percent: pct }) : t('battery.unknown') }
+})
 let chargerTimer = 0
 
 // firmware
@@ -124,8 +178,14 @@ const confirmText = ref('')
 
 const busy = computed(() => stage.value === 'flashing')
 const canFlash = computed(
-  () => session.value !== null && charging.value && files.length > 0 && !busy.value,
+  () =>
+    session.value !== null &&
+    files.length > 0 &&
+    !wrongSeries.value &&
+    !busy.value,
 )
+// OpenMoof Bleware is built for the S3/X3 module; it must never reach an S4/X4.
+const wrongSeries = computed(() => files.some((f) => f.only && f.only !== creds.value?.series))
 
 function messageOf(e: unknown): string {
   if (e instanceof DOMException && e.name === 'NotFoundError') return t('err.nobike')
@@ -140,6 +200,12 @@ function back() {
   } else if (step.value === 'connect') {
     disconnect()
     step.value = isAccount.value ? 'bikes' : 'auth'
+    // MOCK
+    if (mock.value) {
+      mock.value = false
+      mode.value = 'account'
+      keyHex.value = ''
+    }
   } else if (step.value === 'bikes') {
     step.value = 'auth'
   }
@@ -182,14 +248,28 @@ async function connect() {
   const c = creds.value
   if (!c) return
   connecting.value = true
+  warningDismissed.value = false
+  patchFailed.value = false
   connectError.value = ''
   try {
+    // MOCK
+    if (import.meta.env.DEV && mock.value) {
+      const bike = await (await import('./flasher/mock-bike')).connectMockBike()
+      deviceName.value = bike.link.device.name ?? ''
+      session.value = bike.session
+      link.value = bike.link
+      await loadBleVersion()
+      if (session.value) startCharger()
+      return
+    }
     const l = await requestBike({ namePrefix: c.series === 's3' ? 'ES3-' : 'ES4-' })
     l.device.addEventListener('gattserverdisconnected', onDisconnected)
     deviceName.value = l.device.name || 'bike'
     session.value = await openBike({ link: l, series: c.series, key: c.key, keyIndex: c.keyIndex })
     link.value = l
-    startCharger()
+    // Before the charger polling: Web Bluetooth rejects overlapping GATT operations.
+    await loadBleVersion()
+    if (session.value) startCharger()
   } catch (e) {
     connectError.value = messageOf(e)
     link.value?.close()
@@ -198,6 +278,18 @@ async function connect() {
     deviceName.value = ''
   } finally {
     connecting.value = false
+  }
+}
+
+async function loadBleVersion() {
+  const s = session.value
+  bleVersion.value = ''
+  if (!s) return
+  try {
+    const version = await s.bleVersion()
+    if (session.value === s) bleVersion.value = version
+  } catch {
+    // informational only, flashing works without it
   }
 }
 
@@ -222,6 +314,7 @@ async function checkCharger() {
   if (!s || !link.value?.isOpen || busy.value) return
   try {
     charging.value = await s.isCharging()
+    batteryLevel.value = await s.batteryLevel()
     chargerChecked.value = true
   } catch {
     // transient read during a busy connection
@@ -231,6 +324,7 @@ async function checkCharger() {
 function startCharger() {
   chargerChecked.value = false
   charging.value = false
+  batteryLevel.value = null
   void checkCharger()
   chargerTimer = window.setInterval(() => void checkCharger(), 2500)
 }
@@ -242,8 +336,24 @@ function stopCharger() {
   }
 }
 
+// Adds the patched Bleware to the flash list, then moves on to the charger check.
+async function installPatch() {
+  patchBusy.value = true
+  patchFailed.value = false
+  try {
+    const release = await latestBleware()
+    if (!release || isOlder(release.version, PATCHED_BLEWARE)) throw new Error('no patched release')
+    useBleware({ name: `bleware-${release.version}.bin`, data: await downloadBleware(release) })
+    warningDismissed.value = true
+  } catch {
+    patchFailed.value = true
+  } finally {
+    patchBusy.value = false
+  }
+}
+
 function toFlash() {
-  if (charging.value) step.value = 'flash'
+  step.value = 'flash'
 }
 
 // --- firmware ---
@@ -295,7 +405,8 @@ function askFlash() {
 async function doFlash() {
   confirming.value = false
   const s = session.value
-  if (!s) return
+  // Checked again: the file list can change while the confirmation is open.
+  if (!s || !canFlash.value) return
   stopCharger()
   stage.value = 'flashing'
   progress.value = 0
@@ -325,26 +436,102 @@ function reset() {
   errorText.value = ''
 }
 
-onUnmounted(stopCharger)
+// --- firmware release popup ---
+const updateOpen = ref(false)
+const updateRoot = ref<HTMLElement | null>(null)
+
+// Small bubble under the update button on page load, naming the latest version for a while.
+const HINT_MS = 8000
+const hintVersion = ref('')
+let hintTimer = 0
+
+async function showHint() {
+  try {
+    const release = await latestBleware()
+    if (!release || updateOpen.value) return
+    hintVersion.value = release.version
+    hintTimer = window.setTimeout(hideHint, HINT_MS)
+  } catch {
+    // only a hint; the popup itself reports errors
+  }
+}
+
+function hideHint() {
+  clearTimeout(hintTimer)
+  hintVersion.value = ''
+}
+
+function toggleUpdate() {
+  hideHint()
+  updateOpen.value = !updateOpen.value
+}
+
+// Takes the place of any Bleware file already listed: a PACK carries one image per part.
+function useBleware(file: { name: string; data: Uint8Array }) {
+  if (busy.value) return
+  for (const f of files.filter((f) => f.partKey === 'ble')) removeFile(f.id)
+  files.push({ id: nextId++, name: file.name, data: file.data, partKey: 'ble', only: 's3' })
+}
+
+function closeUpdateOutside(e: PointerEvent) {
+  if (!updateRoot.value?.contains(e.target as Node)) updateOpen.value = false
+}
+
+function closeUpdateOnEscape(e: KeyboardEvent) {
+  if (e.key === 'Escape') updateOpen.value = false
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', closeUpdateOutside)
+  document.addEventListener('keydown', closeUpdateOnEscape)
+  void showHint()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', closeUpdateOutside)
+  document.removeEventListener('keydown', closeUpdateOnEscape)
+  hideHint()
+  stopCharger()
+})
 </script>
 
 <template>
   <main class="page">
     <header class="site-header">
-      <img :src="logoUrl" alt="OpenMoof" class="logo" />
+      <div class="brand">
+        <img :src="logoUrl" alt="OpenMoof" class="logo" />
+        <span class="app-version">v{{ appVersion }}</span>
+      </div>
       <div class="top-actions">
         <PhGlobe :size="18" :weight="WEIGHT" class="globe" />
-        <select
-          :value="lang"
-          class="lang"
-          aria-label="Language"
-          @change="setLang(($event.target as HTMLSelectElement).value as Lang)"
-        >
-          <option v-for="l in LANGUAGES" :key="l.code" :value="l.code">{{ l.label }}</option>
-        </select>
+        <SelectMenu
+          :model-value="lang"
+          :options="languageOptions"
+          label="Language"
+          @update:model-value="setLang"
+        />
         <a class="icon-btn" href="https://github.com/OpenMoof" target="_blank" rel="noopener" aria-label="GitHub">
           <PhGithubLogo :size="20" :weight="WEIGHT" />
         </a>
+        <div ref="updateRoot" class="update">
+          <button
+            class="icon-btn"
+            type="button"
+            :disabled="busy"
+            :title="t('update.button')"
+            :aria-label="t('update.button')"
+            :aria-expanded="updateOpen"
+            @click="toggleUpdate"
+          >
+            <PhArrowsClockwise :size="20" :weight="WEIGHT" />
+          </button>
+          <Transition name="hint">
+            <button v-if="hintVersion && !busy" class="update-hint" type="button" @click="toggleUpdate">
+              {{ t('update.hint') }} <strong>{{ hintVersion }}</strong>
+            </button>
+          </Transition>
+          <BlewarePopup v-if="updateOpen" :installed="bleVersion" :blocked="step !== 'auth' && creds?.series === 's4'" @use="useBleware" />
+        </div>
         <a class="icon-btn" href="https://discord.gg/ja4h4Ac8fe" target="_blank" rel="noopener" aria-label="Discord">
           <PhDiscordLogo :size="20" :weight="WEIGHT" />
         </a>
@@ -355,7 +542,7 @@ onUnmounted(stopCharger)
       <div v-if="step !== 'auth'" class="step-head">
         <button class="back" :disabled="busy" @click="back"><PhCaretLeft :size="18" :weight="WEIGHT" /></button>
         <h1 class="title">
-          {{ step === 'bikes' ? t('step.bikes') : step === 'connect' ? t('step.connect') : t('step.flash', { name: bikeLabel }) }}
+          {{ step === 'bikes' ? t('step.bikes') : step === 'connect' ? connectTitle : t('step.flash', { name: bikeLabel }) }}
         </h1>
       </div>
 
@@ -415,6 +602,10 @@ onUnmounted(stopCharger)
             <PhSignIn :size="15" :weight="WEIGHT" /> {{ t('link.useaccount') }}
           </button>
         </template>
+        <!-- MOCK -->
+        <button v-if="mockLabel" class="link" @click="useMockBike">
+          <BikeIcon :size="20" /> {{ mockLabel }}
+        </button>
       </template>
 
       <!-- STEP 2: pick a bike -->
@@ -424,11 +615,11 @@ onUnmounted(stopCharger)
           <button class="ghost" @click="signOut(); step = 'auth'"><PhSignOut :size="16" :weight="WEIGHT" /> {{ t('btn.signout') }}</button>
         </div>
         <p v-if="bikes.length === 0" class="empty">
-          <PhBicycle :size="40" :weight="WEIGHT" />
+          <BikeIcon :size="52" />
           <span>{{ t('bikes.empty') }}</span>
         </p>
         <button v-for="b in bikes" :key="b.id" class="pick" @click="pickBike(b.id)">
-          <PhBicycle :size="30" :weight="WEIGHT" class="pick-glyph" />
+          <BikeIcon :size="38" class="pick-glyph" />
           <div class="grow">
             <p class="pick-name">{{ b.name }}</p>
             <p class="pick-sub">{{ b.series === 's3' ? 'S3 / X3' : 'S4 / X4' }} · {{ b.frameNumber }}</p>
@@ -439,31 +630,46 @@ onUnmounted(stopCharger)
 
       <!-- STEP 3: connect + charger gate -->
       <template v-else-if="step === 'connect'">
-        <template v-if="!session">
+        <!-- also while connecting: the version is read before the next view is chosen -->
+        <template v-if="!session || connecting">
           <img :src="bikeReminderUrl" class="illus" alt="" />
           <p class="lead">{{ t('connect.lead', { name: bikeLabel }) }}</p>
-          <button class="primary" :disabled="!hasBluetooth || !creds || connecting" @click="connect">
+          <button class="primary" :disabled="(!hasBluetooth && !mock) || !creds || connecting" @click="connect">
             <PhBluetooth :size="19" :weight="WEIGHT" />
             {{ connecting ? t('btn.connecting') : t('btn.connect') }}
           </button>
           <p class="hint">{{ t('connect.hint', { name: deviceHint }) }}</p>
           <p v-if="connectError" class="error">{{ connectError }}</p>
         </template>
+        <template v-else-if="vulnerable && !warningDismissed">
+          <img :src="securityWarningUrl" class="illus" alt="" />
+          <h2 class="warn-title">{{ t('warn.title') }}</h2>
+          <p class="lead">{{ t('warn.body', { version: bleVersion }) }}</p>
+          <button class="primary" :disabled="patchBusy" @click="installPatch">
+            <PhShieldCheck :size="19" :weight="WEIGHT" />
+            {{ patchBusy ? t('update.downloading') : t('warn.install') }}
+          </button>
+          <p v-if="patchFailed" class="error">{{ t('warn.failed') }}</p>
+          <button class="link" :disabled="patchBusy" @click="warningDismissed = true">{{ t('warn.skip') }}</button>
+          <KnownIssue />
+        </template>
         <template v-else>
-          <img v-if="!charging" :src="batteryReminderUrl" class="illus" alt="" />
+          <img :src="batteryReminderUrl" class="illus" alt="" />
           <div class="connected">
             <span class="dot" />
-            <span class="grow">{{ t('connect.connected', { name: deviceName }) }}</span>
+            <div class="grow">
+              <span>{{ t('connect.connected', { name: deviceName }) }}</span>
+              <p v-if="bleVersion" class="pick-sub">{{ t('connect.bleversion', { version: bleVersion }) }}</p>
+            </div>
             <button class="ghost" @click="disconnect"><PhSignOut :size="16" :weight="WEIGHT" /> {{ t('btn.disconnect') }}</button>
           </div>
-          <div class="charger" :class="{ ok: charging }">
+          <div class="charger" :class="batteryHint.cls">
             <PhBatteryCharging v-if="charging" :size="20" :weight="WEIGHT" />
-            <PhBatteryWarning v-else :size="20" :weight="WEIGHT" />
-            <span v-if="!chargerChecked">{{ t('charger.checking') }}</span>
-            <span v-else-if="charging">{{ t('charger.ok') }}</span>
-            <span v-else>{{ t('charger.wait') }}</span>
+            <PhBatteryWarning v-else-if="lowBattery" :size="20" :weight="WEIGHT" />
+            <PhBatteryMedium v-else :size="20" :weight="WEIGHT" />
+            <span>{{ batteryHint.text }}</span>
           </div>
-          <button class="primary" :disabled="!charging" @click="toFlash">
+          <button class="primary" @click="toFlash">
             {{ t('btn.continue') }} <PhCaretRight :size="18" :weight="WEIGHT" />
           </button>
         </template>
@@ -490,12 +696,11 @@ onUnmounted(stopCharger)
             <p class="file-name">{{ f.name }}</p>
             <p class="file-sub">{{ t('file.sentas', { kb: kb(f.data.length), name: partOf(f.partKey).memberName }) }}</p>
           </div>
-          <select v-model="f.partKey" class="part" :disabled="busy">
-            <option v-for="p in FIRMWARE_PARTS" :key="p.key" :value="p.key">{{ t('part.' + p.key) }}</option>
-          </select>
+          <SelectMenu v-model="f.partKey" :options="partOptions" :label="f.name" :disabled="busy" />
           <button class="x" :disabled="busy" title="Remove" @click="removeFile(f.id)">✕</button>
         </div>
 
+        <p v-if="wrongSeries" class="error">{{ t('update.s3only') }}</p>
         <div v-if="status" class="status" :class="{ ok: stage === 'done' }">{{ status }}</div>
         <p v-if="errorText" class="error">{{ errorText }}</p>
         <div v-if="busy" class="bar"><span :style="{ width: Math.round(progress * 100) + '%' }" /></div>
@@ -564,6 +769,20 @@ onUnmounted(stopCharger)
   height: 22px;
   display: block;
 }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-version {
+  color: #7c7c78;
+  -webkit-text-stroke: 1px currentColor; /* outlines the letters, joining the dots */
+  font-family: var(--font-dots);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
 .top-actions {
   display: flex;
   align-items: center;
@@ -572,15 +791,49 @@ onUnmounted(stopCharger)
 .globe {
   color: var(--muted);
 }
-.lang {
-  background: var(--field);
+.update {
+  position: relative;
+}
+.update-hint {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: -6px;
+  background: var(--card-2);
   color: var(--text);
-  border: none;
-  border-radius: 999px;
-  padding: 7px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  padding: 8px 12px;
   font: inherit;
   font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.update-hint strong {
+  color: var(--accent);
+}
+/* the arrow, centred under the 34px update button */
+.update-hint::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  right: 17px;
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  border: inherit;
+  border-right: none;
+  border-bottom: none;
+  transform: rotate(45deg);
+}
+.hint-enter-active,
+.hint-leave-active {
+  transition: opacity 0.25s, transform 0.25s;
+}
+.hint-enter-from,
+.hint-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 .icon-btn {
   display: inline-flex;
@@ -592,9 +845,16 @@ onUnmounted(stopCharger)
   background: var(--field);
   color: var(--text);
   text-decoration: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
 }
 .icon-btn:hover {
   color: var(--accent);
+}
+.icon-btn:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 .step-head {
   display: flex;
@@ -634,6 +894,12 @@ onUnmounted(stopCharger)
   font-size: 14px;
   margin: 0 0 18px;
   line-height: 1.45;
+}
+.warn-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--danger);
 }
 .illus {
   display: block;
@@ -813,6 +1079,10 @@ onUnmounted(stopCharger)
 .charger.ok {
   color: var(--success);
 }
+.charger.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
 .charger svg {
   flex: none;
 }
@@ -909,15 +1179,6 @@ onUnmounted(stopCharger)
   color: var(--muted);
   font-size: 12px;
 }
-.part {
-  background: var(--field);
-  color: var(--text);
-  border: none;
-  border-radius: 10px;
-  padding: 7px 8px;
-  font: inherit;
-  font-size: 13px;
-}
 .x {
   background: none;
   border: none;
@@ -998,5 +1259,33 @@ onUnmounted(stopCharger)
 .dialog-actions .primary {
   width: auto;
   padding: 0 20px;
+}
+/* phones: keep all header buttons on screen */
+@media (max-width: 440px) {
+  .site-header {
+    gap: 6px;
+    padding: 16px 14px;
+  }
+  .brand {
+    gap: 6px;
+  }
+  .app-version {
+    font-size: 12px;
+  }
+  .logo {
+    height: 18px;
+  }
+  .top-actions {
+    gap: 6px;
+  }
+  .globe {
+    display: none;
+  }
+}
+/* no room beside the logo */
+@media (max-width: 350px) {
+  .app-version {
+    display: none;
+  }
 }
 </style>
