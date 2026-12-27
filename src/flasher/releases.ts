@@ -7,6 +7,12 @@ export interface FirmwareRelease {
   uploadedAt: string 
 }
 
+export interface ChangelogEntry {
+  version: string
+  uploadedAt: string
+  comment: string
+}
+
 export const PATCHED_BLEWARE = '2.5.1'
 
 export function isOlder(version: string, other: string): boolean {
@@ -44,4 +50,22 @@ export async function downloadBleware(release: FirmwareRelease): Promise<Uint8Ar
     throw new Error('checksum mismatch')
   }
   return data
+}
+
+// Every published Bleware version with its notes, newest first. Null when the back office has
+// the changelog switched off (it answers 404 then), so the app simply shows no changelog.
+export async function blewareChangelog(): Promise<ChangelogEntry[] | null> {
+  const res = await get('firmware/bleware/changelog')
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error('OpenMoof returned ' + res.status)
+  const body = (await res.json()) as unknown
+  const rows = Array.isArray(body) ? body : (body as { releases?: unknown } | null)?.releases
+  if (!Array.isArray(rows)) throw new Error('OpenMoof sent an invalid changelog')
+  return (rows as Partial<ChangelogEntry>[])
+    .filter((row) => typeof row?.version === 'string' && row.version)
+    .map((row) => ({
+      version: row.version!,
+      uploadedAt: typeof row.uploadedAt === 'string' ? row.uploadedAt : '',
+      comment: typeof row.comment === 'string' ? row.comment.trim() : '',
+    }))
 }

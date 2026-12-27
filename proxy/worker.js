@@ -1,5 +1,5 @@
 // CORS proxy for the static GitHub Pages build. It adds CORS headers to:
-//   /openmoof/firmware/<type>/latest|download -> https://api.openmoof.com/firmware/... (GET only)
+//   /openmoof/firmware/<type>/latest|download|changelog -> https://api.openmoof.com/firmware/... (GET only)
 //   /<path>                                   -> https://api.vanmoof-api.com/v8/<path> (sign-in)
 // It only relays requests — it stores and logs nothing. Deploy: cd proxy && npx wrangler deploy
 // Then set the repo variable VANMOOF_API_BASE to the Worker URL (with a trailing slash).
@@ -7,7 +7,7 @@ const UPSTREAM = 'https://api.vanmoof-api.com/v8/'
 const FIRMWARE_UPSTREAM = 'https://api.openmoof.com/'
 
 // Only the public firmware reads, never the rest of the back office.
-const FIRMWARE_PATH = /^\/openmoof\/(firmware\/[\w-]+\/(?:latest|download))$/
+const FIRMWARE_PATH = /^\/openmoof\/(firmware\/[\w-]+\/(?:latest|download|changelog))$/
 
 const ALLOW_ORIGIN = '*'
 

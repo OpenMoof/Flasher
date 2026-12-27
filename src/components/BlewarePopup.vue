@@ -8,7 +8,13 @@ import {
   PhLightning,
   PhWarning,
 } from '@phosphor-icons/vue'
-import { latestBleware, downloadBleware, type FirmwareRelease } from '../flasher'
+import {
+  latestBleware,
+  downloadBleware,
+  blewareChangelog,
+  type FirmwareRelease,
+  type ChangelogEntry,
+} from '../flasher'
 import { t, lang } from '../i18n'
 
 const props = defineProps<{
@@ -23,6 +29,8 @@ const release = ref<FirmwareRelease | null>(null)
 const downloading = ref(false)
 const downloadFailed = ref(false)
 const added = ref(false)
+const tab = ref<'latest' | 'changelog'>('latest')
+const changelog = ref<ChangelogEntry[] | null>(null)
 
 const bare = (version: string) => version.trim().replace(/^v/i, '')
 const upToDate = computed(
@@ -38,6 +46,19 @@ const facts = computed(() => {
   }
   return parts.join(' · ')
 })
+
+function day(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(lang.value, { dateStyle: 'medium' })
+}
+
+async function loadChangelog() {
+  try {
+    changelog.value = await blewareChangelog()
+  } catch {
+    changelog.value = null // only an extra; the latest release above reports its own errors
+  }
+}
 
 async function load() {
   state.value = 'loading'
@@ -82,14 +103,39 @@ function save(name: string, data: Uint8Array<ArrayBuffer>) {
 }
 
 void load()
+void loadChangelog()
 </script>
 
 <template>
   <div class="popup" role="dialog" aria-label="OpenMoof Security Channel">
     <p class="channel">OpenMoof Security Channel</p>
-    <p class="muted">{{ t('update.title') }}</p>
+    <div v-if="changelog?.length" class="tabs" role="tablist">
+      <button role="tab" :aria-selected="tab === 'latest'" :class="{ on: tab === 'latest' }" @click="tab = 'latest'">
+        {{ t('update.tab.latest') }}
+      </button>
+      <button
+        role="tab"
+        :aria-selected="tab === 'changelog'"
+        :class="{ on: tab === 'changelog' }"
+        @click="tab = 'changelog'"
+      >
+        {{ t('update.tab.changelog') }}
+      </button>
+    </div>
+    <p v-else class="muted">{{ t('update.title') }}</p>
 
-    <p v-if="state === 'loading'" class="line muted">
+    <ol v-if="tab === 'changelog' && changelog?.length" class="log">
+      <li v-for="entry in changelog" :key="entry.version">
+        <p class="log-head">
+          <strong>{{ entry.version }}</strong>
+          <span class="muted">{{ day(entry.uploadedAt) }}</span>
+          <span v-if="installed && bare(installed) === bare(entry.version)" class="tag">{{ t('update.onbike') }}</span>
+        </p>
+        <p class="notes" :class="{ muted: !entry.comment }">{{ entry.comment || t('update.nonotes') }}</p>
+      </li>
+    </ol>
+
+    <p v-else-if="state === 'loading'" class="line muted">
       <PhCircleNotch :size="16" class="spin" /> {{ t('update.loading') }}
     </p>
     <p v-else-if="state === 'none'" class="line muted">{{ t('update.none') }}</p>
@@ -159,6 +205,59 @@ p {
 .muted {
   color: var(--muted);
   font-size: 13px;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.tabs button {
+  flex: 1;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--muted);
+  font-size: 13px;
+}
+.tabs button.on {
+  background: var(--accent);
+  color: #000;
+}
+.log {
+  list-style: none;
+  margin: 12px -6px 0 0;
+  padding: 0 6px 0 0;
+  max-height: min(340px, 55vh);
+  overflow-y: auto;
+}
+.log li + li {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.log-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.log-head strong {
+  color: var(--accent);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.tag {
+  margin-left: auto;
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 600;
+}
+.notes {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap; /* the notes are plain text; keep the author's line breaks */
+  overflow-wrap: anywhere;
 }
 .version {
   margin-top: 12px;
