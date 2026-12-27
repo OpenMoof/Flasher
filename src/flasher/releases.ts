@@ -61,11 +61,15 @@ export async function blewareChangelog(): Promise<ChangelogEntry[] | null> {
   const body = (await res.json()) as unknown
   const rows = Array.isArray(body) ? body : (body as { releases?: unknown } | null)?.releases
   if (!Array.isArray(rows)) throw new Error('OpenMoof sent an invalid changelog')
-  return (rows as Partial<ChangelogEntry>[])
+  // The back office names the notes "changelog"; "comment" is the name this app first agreed on.
+  return (rows as (Partial<ChangelogEntry> & { changelog?: unknown })[])
     .filter((row) => typeof row?.version === 'string' && row.version)
-    .map((row) => ({
-      version: row.version!,
-      uploadedAt: typeof row.uploadedAt === 'string' ? row.uploadedAt : '',
-      comment: typeof row.comment === 'string' ? row.comment.trim() : '',
-    }))
+    .map((row) => {
+      const notes = row.changelog ?? row.comment
+      return {
+        version: row.version!,
+        uploadedAt: typeof row.uploadedAt === 'string' ? row.uploadedAt : '',
+        comment: typeof notes === 'string' ? notes.trim() : '',
+      }
+    })
 }
